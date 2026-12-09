@@ -1,0 +1,21 @@
+[project]
+name = "ezbuy"
+version = "0.1.0"
+description = "Command-line client for ezbuy."
+readme = "README.md"
+authors = [
+    { name = "Wong Ding Feng", email = "dingfengwong@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.29.0",
+    "rich>=15.0.0",
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+ezbuy = "ezbuy:main"
+
+[build-system]
+requires = ["uv_build>=0.12.17,<0.13.0"]
+build-backend = "uv_build"
