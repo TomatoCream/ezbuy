@@ -122,13 +122,13 @@ cookies set by `nadesico.Customer/Login`. Money is integer cents as strings.
 | addresses | `mirror.MyOrder/UserGetRecentDeliveryAddresses` | `{"weight":<kg>,"stationWeight":<kg>,"originCode":"SG",…}` |
 | quote | `ezShipOrder.OrderExpress/ReckonFee` | `{"items":[{orderId,itemInfos:[{itemID,qty,declaredValue}]}],"checkoutInfo":{deliveryInfo,shippingMethods,elementInfo},"isSaveDeclared":false}` |
 | warehouses | `ezShipOrder.OrderExpress/GetWarehouseList` / `GetWarehouseExtraInfo` | `{}` / `{"warehouseId":…}` → couriers (`companys`), add-ons, categories |
+| register parcel | `ezShipOrder.OrderPublic/SubmitNewOrder` | `{"order":{warehouse,carrierCompany{id,name,trackingNo},addedServices,items,remark}}` |
+| submit | `ezShipOrder.OrderPublic/SubmitShipmentOrders` | `{"orderIds":[…],"checkoutInfo":{…}}` → `billId`, `totalFee` (cents) |
+
 Order lists page over shipment *groups* of variable size (`offset`/`limit`), so the
 client pages until `orderGroups` is empty and de-duplicates by id. Full history is
 `OrderListStatusAll` with `dateGap` `DateGapLatestThreeMonth` (despite the name it goes
 back years) merged with `DateGapBeforeThreeMonth`; other `dateGap` values return HTTP 400.
-
-| register parcel | `ezShipOrder.OrderPublic/SubmitNewOrder` | `{"order":{warehouse,carrierCompany{id,name,trackingNo},addedServices,items,remark}}` |
-| submit | `ezShipOrder.OrderPublic/SubmitShipmentOrders` | `{"orderIds":[…],"checkoutInfo":{…}}` → `billId`, `totalFee` (cents) |
 
 Weight sent to the address lookup is the sum of `weightInfo.chargeWeight` (g) from
 `GetOrderListByWarehouse`, in kg. Payment (`PaymentTokenization/*`,
