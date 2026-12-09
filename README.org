@@ -1,0 +1,150 @@
+#+TITLE: ezbuy — Ship for Me from the command line
+#+STARTUP: content
+
+Declare the contents of your ezbuy.sg *Ship for Me* parcels and submit them to
+ship (sea by default) without clicking through the website. Payment is still
+done on the website.
+
+* Setup
+#+begin_src bash
+cd ~/projects/ezbuy
+uv sync
+uv run ezbuy --help
+#+end_src
+
+Optional: install it as a plain =ezbuy= command.
+#+begin_src bash
+uv tool install -e .
+#+end_src
+
+* 1. Log in (once)
+The website's password login needs a slider captcha, so the CLI borrows your
+browser session.
+
+1. Log in at https://ezbuy.sg in your browser and reload the page.
+2. DevTools (F12) → *Network* → filter =sg-en-web-api=.
+3. Right-click a request made *after* logging in (e.g. =GetCustomerInfo=,
+   =GetOrderListByStatus=) → *Copy* → *Copy as cURL (bash)*.
+   - The =-b '…'= line must contain =65_customer=…=. The cURL of the =Login=
+     request itself does *not* (its session arrives in the response).
+4. Run any command. The CLI reads the clipboard, verifies the session and saves
+   it to =~/.config/ezbuy/session.json= (mode 0600).
+   #+begin_src bash
+   uv run ezbuy auth cookie
+   #+end_src
+   If the clipboard has nothing usable it prints these steps and waits: press
+   *Enter* after copying, or paste the cURL command (or just the cookie value).
+
+Other ways in:
+#+begin_src bash
+wl-paste | uv run ezbuy auth cookie          # pipe
+uv run ezbuy auth cookie "$(cat request.sh)"  # argument: cURL or cookie value
+uv run ezbuy auth cookie --har session.har    # HAR exported WITH sensitive data
+EZBUY_COOKIE='…' uv run ezbuy orders          # one-off, nothing saved
+#+end_src
+
+| Command             | Does                                   |
+|---------------------+----------------------------------------|
+| =ezbuy auth status= | check the session, show parcel counts  |
+| =ezbuy auth cookie= | replace the session (e.g. after expiry) |
+| =ezbuy auth logout= | delete the saved session               |
+
+* 2. See your parcels
+#+begin_src bash
+uv run ezbuy orders                 # parcels waiting for "Submit to ship"
+uv run ezbuy orders --undeclared    # only those with nothing declared
+uv run ezbuy orders --status pay    # submitted, waiting for payment
+uv run ezbuy orders --json          # raw data for scripts
+#+end_src
+
+A parcel can be referred to by its order number (=SG…=), its id, or its courier
+tracking number.
+
+* 3. Find a category
+#+begin_src bash
+uv run ezbuy categories             # all 337 categories, no login needed
+uv run ezbuy categories postcard    # search
+uv run ezbuy categories --json > categories.json
+#+end_src
+
+*Min / unit* is the lowest declared price per unit ezbuy expects (e.g.
+Foundation $5.00, Postcard $1.00).
+
+* 4. Declare what's inside
+Item format: =CATEGORY:QTY:PRICE[:NAME]= — PRICE is S$ *per unit*.
+
+#+begin_src bash
+uv run ezbuy declare SG11700000000001 -i "Foundation:1:5.00" --dry-run
+uv run ezbuy declare SG11700000000001 -i "Foundation:1:5.00"
+uv run ezbuy declare YT7600000000003 -i "Foundation:2:5.50:Fenty" -i "Lipstick:1:6"
+#+end_src
+
+- A declaration *replaces* everything on that parcel — list every item.
+- A preview is shown and you're asked to confirm (=-y= skips it).
+- Prices below the category minimum are flagged.
+
+Many parcels at once, from CSV (or JSON with the same keys):
+#+begin_src csv
+order,category,qty,price,name
+SG11700000000002,Postcard,1,2.00,
+SG11700000000003,Postcard,1,2.00,
+#+end_src
+#+begin_src bash
+uv run ezbuy declare-file items.csv --dry-run
+uv run ezbuy declare-file items.csv
+#+end_src
+
+* 5. Submit to ship
+#+begin_src bash
+uv run ezbuy addresses              # your pickup stations / home addresses
+uv run ezbuy ship --dry-run         # quote: all waiting parcels, sea, recommended address
+uv run ezbuy ship                   # quote → confirm → bill created
+uv run ezbuy ship SG11700000000002 YT7600000000003 -m sea -a "tampines"
+#+end_src
+
+| Option            | Meaning                                                    |
+|-------------------+------------------------------------------------------------|
+| =-m=, =--method=  | =sea= (default), =air=, =sensitive=, or an ezbuy method code |
+| =-a=, =--address= | id from =ezbuy addresses= or unique text; default recommended |
+| =--dry-run=       | only show the quote                                        |
+| =-y=, =--yes=     | don't ask for confirmation                                 |
+
+- Undeclared parcels are refused — run step 4 first.
+- The quote shows weight, method, delivery address, fees and total.
+- Submitting creates a *bill*. Pay it on the website (card payment needs
+  3-D Secure): My Orders → Ship for Me → To Pay.
+
+* Typical run
+#+begin_src bash
+uv run ezbuy orders --undeclared
+uv run ezbuy categories postcard
+uv run ezbuy declare-file items.csv
+uv run ezbuy ship --dry-run
+uv run ezbuy ship
+# then pay on ezbuy.sg
+#+end_src
+
+* Library
+#+begin_src python
+from ezbuy import EzbuyClient, DeclaredItem, Session
+
+with EzbuyClient(Session.load().cookies) as ez:
+    order = ez.find_order("SG11700000000002")
+    ez.declare(order.id, [DeclaredItem(ez.find_category("Postcard"), qty=1, unit_value=200)])  # cents
+    quote = ez.quote_shipment([ez.find_order("SG11700000000002")], method="sea")
+    print(quote.fees, quote.total_fee)
+    bill = ez.submit_shipment(quote)
+#+end_src
+
+* Security
+- =*.har= files and copied cURL commands contain your session cookie (a Login
+  capture also contains your password). Don't commit or share them; they are
+  git-ignored.
+- The saved session is =~/.config/ezbuy/session.json= (0600); =ezbuy auth logout=
+  removes it.
+
+* Development
+#+begin_src bash
+uv run pytest
+#+end_src
+API details (endpoints, payloads) are in =README.md=.

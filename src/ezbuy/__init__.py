@@ -1,39 +1,37 @@
-"""ezbuy command-line interface."""
+"""ezbuy.sg client library and CLI.
+
+Library use::
+
+    from ezbuy import EzbuyClient, DeclaredItem, Session
+
+    with EzbuyClient(Session.load().cookies) as ez:
+        order = ez.find_order("SG11700000000001")
+        ez.declare(order.id, [
+            DeclaredItem(ez.find_category("Foundation"), qty=1, unit_value=500),  # S$5.00
+        ])
+"""
 
 from __future__ import annotations
 
-from importlib.metadata import version as pkg_version
-from typing import Annotated
+from .client import AuthError, EzbuyClient, EzbuyError
+from .models import Category, DeclaredItem, Order, cents_to_dollars, dollars_to_cents
+from .session import Session
 
-import typer
-from rich.console import Console
-
-app = typer.Typer(
-    add_completion=False,
-    help="ezbuy command-line client.",
-)
-console = Console()
-
-
-@app.callback(invoke_without_command=True)
-def cli(
-    ctx: typer.Context,
-    version: Annotated[
-        bool,
-        typer.Option(
-            "--version",
-            is_flag=True,
-            help="Print the installed version and exit.",
-        ),
-    ] = False,
-) -> None:
-    if version:
-        console.print(pkg_version("ezbuy"))
-        raise typer.Exit()
-    if ctx.invoked_subcommand is None:
-        typer.echo(ctx.get_help())
-        raise typer.Exit()
+__all__ = [
+    "AuthError",
+    "Category",
+    "DeclaredItem",
+    "EzbuyClient",
+    "EzbuyError",
+    "Order",
+    "Session",
+    "cents_to_dollars",
+    "dollars_to_cents",
+    "main",
+]
 
 
 def main() -> None:
-    app()
+    from .cli import main as _main
+
+    _main()

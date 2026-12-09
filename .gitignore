@@ -8,3 +8,7 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Browser captures contain credentials and session cookies
+*.har
+rubbish.txt
