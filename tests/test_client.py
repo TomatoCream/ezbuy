@@ -293,3 +293,23 @@ def test_quoted_cookie_value_kept_intact():
   -b 'Guest=1; 65_customer="AB12,DPSW:xyz"' \\
   --data-raw '{}'"""
     assert cookies_from_curl(cmd)[1] == {"Guest": "1", "65_customer": '"AB12,DPSW:xyz"'}
+
+
+def test_orders_pages_until_empty_and_merges_history():
+    """Pages hold variable-size shipment groups; a short page is NOT the last."""
+    def mk(i):
+        return {"id": str(i), "orderNumber": f"SG{i}", "createdDate": str(1000 + i)}
+
+    pages = {
+        "DateGapLatestThreeMonth": [[{"orders": [mk(1), mk(2)]}], [{"orders": [mk(3)]}, {"orders": [mk(2)]}], []],
+        "DateGapBeforeThreeMonth": [[{"orders": [mk(9)]}], []],
+    }
+
+    def handler(request):
+        body = json.loads(request.content)
+        groups = pages[body["dateGap"]][body["offset"] // body["limit"]]
+        return httpx.Response(200, json={"result": {"result": True}, "orderGroups": groups})
+
+    c = EzbuyClient(transport=httpx.MockTransport(handler))
+    assert [o.id for o in c.orders("OrderListStatusAll", date_gap="DateGapLatestThreeMonth")] == ["1", "2", "3"]
+    assert [o.id for o in c.history()] == ["9", "3", "2", "1"]  # merged, newest first

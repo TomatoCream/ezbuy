@@ -272,8 +272,11 @@ def _order_table(orders: list[Order]) -> Table:
 
 @app.command("orders")
 def orders_cmd(
-    status: Annotated[str, typer.Option(help="submit | pay | receive | all (last 3 months)")] = "submit",
+    status: Annotated[str, typer.Option(help="submit | pay | receive | all (full history)")] = "submit",
     undeclared: Annotated[bool, typer.Option("--undeclared", help="Only parcels with no items declared.")] = False,
+    search: Annotated[str | None, typer.Option("--search", "-s", help="Filter by order no., tracking, category or status text.")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n", help="Show at most N (0 = all).")] = 0,
+    csv_out: Annotated[Path | None, typer.Option("--csv", help="Write the list to a CSV file.")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Raw JSON output.")] = False,
 ) -> None:
     """List ship-for-me parcels (default: those waiting to be submitted to ship)."""
@@ -283,12 +286,36 @@ def orders_cmd(
         orders = client.orders(STATUSES[status])
     if undeclared:
         orders = [o for o in orders if not o.is_declared]
+    if search:
+        q = search.casefold()
+        orders = [
+            o for o in orders
+            if q in " ".join([o.order_number, o.tracking_no, o.carrier, o.status, o.warehouse_name,
+                              *(i.category.name for i in o.items), *(i.product_name for i in o.items)]).casefold()
+        ]
+    total = len(orders)
+    if limit:
+        orders = orders[:limit]
+    if csv_out:
+        with csv_out.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["order_number", "id", "created", "status", "warehouse", "carrier", "tracking", "items", "declared_total"])
+            for o in orders:
+                items = "; ".join(f"{i.qty}x {i.category.name} @ {cents_to_dollars(i.unit_value)}" for i in o.items)
+                w.writerow([o.order_number, o.id, _fmt_date(o.created), o.status, o.warehouse_name, o.carrier,
+                            o.tracking_no, items, cents_to_dollars(o.declared_value)])
+        console.print(f"wrote {len(orders)} parcel(s) to {csv_out}")
+        return
     if as_json:
         _print_json([o.raw for o in orders])
     elif not orders:
         console.print("no parcels")
     else:
         console.print(_order_table(orders))
+        if len(orders) < total:
+            console.print(f"[dim]showing {len(orders)} of {total}[/]")
+        else:
+            console.print(f"[dim]{total} parcel(s)[/]")
 
 
 @app.command("categories")

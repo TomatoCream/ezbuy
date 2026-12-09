@@ -90,7 +90,9 @@ uv run ezbuy add-file incoming.csv
 uv run ezbuy orders                 # parcels waiting for "Submit to ship"
 uv run ezbuy orders --undeclared    # only those with nothing declared
 uv run ezbuy orders --status pay    # submitted, waiting for payment
-uv run ezbuy orders --status all    # everything from the last 3 months (incl. incoming)
+uv run ezbuy orders --status all    # full history (all years, incl. incoming)
+uv run ezbuy orders --status all -s keyboard -n 20   # search, show 20
+uv run ezbuy orders --status all --csv history.csv  # export
 uv run ezbuy orders --json          # raw data for scripts
 #+end_src
 

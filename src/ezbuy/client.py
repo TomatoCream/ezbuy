@@ -54,6 +54,7 @@ STATUS_SUBMIT_TO_SHIP = "OrderListStatusSubmitToShip"
 STATUS_TO_RECEIVE = "OrderListStatusToReceive"
 STATUS_ALL = "OrderListStatusAll"  # needs a dateGap
 DATE_GAP_3_MONTHS = "DateGapLatestThreeMonth"
+DATE_GAP_BEFORE_3_MONTHS = "DateGapBeforeThreeMonth"
 
 _LOGIN_MESSAGES = ("please login", "请先登录", "请登录", "not login")
 
@@ -203,22 +204,45 @@ class EzbuyClient:
         return {k: int(v) for k, v in data.items() if k.endswith("Count")}
 
     def orders(
-        self, status: str = STATUS_SUBMIT_TO_SHIP, *, page_size: int = 20, date_gap: str | None = None
+        self,
+        status: str = STATUS_SUBMIT_TO_SHIP,
+        *,
+        page_size: int = 20,
+        date_gap: str | None = None,
+        max_pages: int = 500,
     ) -> list[Order]:
-        """All parcels in ``status`` (default: waiting to be submitted to ship)."""
-        found: list[Order] = []
-        offset = 0
-        while True:
-            data = self.call(
-                "ezShipOrder.OrderExpress/GetOrderListByStatus",
-                {"orderStatus": status, "offset": offset, "limit": page_size}
-                | ({"dateGap": date_gap or DATE_GAP_3_MONTHS} if status == STATUS_ALL or date_gap else {}),
-            )
-            batch = [Order.from_api(o) for g in data.get("orderGroups") or [] for o in g.get("orders") or []]
-            found.extend(batch)
-            if len(batch) < page_size:
-                return found
-            offset += page_size
+        """All parcels in ``status`` (default: waiting to be submitted to ship).
+
+        ``offset``/``limit`` page over shipment *groups* of varying size, so we
+        page until an empty response and de-duplicate by order id.
+        ``STATUS_ALL`` with no ``date_gap`` returns the full history.
+        """
+        if status == STATUS_ALL and date_gap is None:
+            return self.history()
+        found: dict[str, Order] = {}
+        for page in range(max_pages):
+            body: dict[str, Any] = {"orderStatus": status, "offset": page * page_size, "limit": page_size}
+            if date_gap or status == STATUS_ALL:
+                body["dateGap"] = date_gap or DATE_GAP_3_MONTHS
+            groups = self.call("ezShipOrder.OrderExpress/GetOrderListByStatus", body).get("orderGroups") or []
+            if not groups:
+                break
+            for group in groups:
+                for raw in group.get("orders") or []:
+                    found.setdefault(str(raw["id"]), Order.from_api(raw))
+        return list(found.values())
+
+    def history(self) -> list[Order]:
+        """Every ship-for-me parcel on the account, newest first.
+
+        The web UI splits history into "latest 3 months" and "before 3 months";
+        this merges both.
+        """
+        merged: dict[str, Order] = {}
+        for gap in (DATE_GAP_3_MONTHS, DATE_GAP_BEFORE_3_MONTHS):
+            for order in self.orders(STATUS_ALL, date_gap=gap):
+                merged.setdefault(order.id, order)
+        return sorted(merged.values(), key=lambda o: o.created, reverse=True)
 
     def warehouse_orders(self, warehouse_id: str) -> list[dict[str, Any]]:
         """Raw per-warehouse listing (adds ``canEdit``, ``weightInfo``, shipping methods)."""
