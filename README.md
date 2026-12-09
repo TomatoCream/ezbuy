@@ -41,6 +41,9 @@ if the server skips the captcha). The session is stored in
 ```bash
 ezbuy orders                      # parcels waiting to be submitted to ship
 ezbuy orders --undeclared         # only those with nothing declared yet
+ezbuy orders --status all          # full history (all years, incl. incoming parcels)
+ezbuy orders --status all -s keyboard -n 20   # search order no./tracking/category/status
+ezbuy orders --status all --csv history.csv  # export
 ezbuy categories foundation       # find a category and its minimum S$ / unit
 
 # declare one parcel (by order no., order id, or tracking no.)
@@ -119,6 +122,11 @@ cookies set by `nadesico.Customer/Login`. Money is integer cents as strings.
 | addresses | `mirror.MyOrder/UserGetRecentDeliveryAddresses` | `{"weight":<kg>,"stationWeight":<kg>,"originCode":"SG",…}` |
 | quote | `ezShipOrder.OrderExpress/ReckonFee` | `{"items":[{orderId,itemInfos:[{itemID,qty,declaredValue}]}],"checkoutInfo":{deliveryInfo,shippingMethods,elementInfo},"isSaveDeclared":false}` |
 | warehouses | `ezShipOrder.OrderExpress/GetWarehouseList` / `GetWarehouseExtraInfo` | `{}` / `{"warehouseId":…}` → couriers (`companys`), add-ons, categories |
+Order lists page over shipment *groups* of variable size (`offset`/`limit`), so the
+client pages until `orderGroups` is empty and de-duplicates by id. Full history is
+`OrderListStatusAll` with `dateGap` `DateGapLatestThreeMonth` (despite the name it goes
+back years) merged with `DateGapBeforeThreeMonth`; other `dateGap` values return HTTP 400.
+
 | register parcel | `ezShipOrder.OrderPublic/SubmitNewOrder` | `{"order":{warehouse,carrierCompany{id,name,trackingNo},addedServices,items,remark}}` |
 | submit | `ezShipOrder.OrderPublic/SubmitShipmentOrders` | `{"orderIds":[…],"checkoutInfo":{…}}` → `billId`, `totalFee` (cents) |
 
