@@ -19,6 +19,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .client import (
+    STATUS_ALL,
     STATUS_SUBMIT_TO_SHIP,
     STATUS_TO_PAY,
     STATUS_TO_RECEIVE,
@@ -37,7 +38,7 @@ app.add_typer(auth_app, name="auth")
 console = Console()
 err = Console(stderr=True)
 
-STATUSES = {"submit": STATUS_SUBMIT_TO_SHIP, "pay": STATUS_TO_PAY, "receive": STATUS_TO_RECEIVE}
+STATUSES = {"all": STATUS_ALL, "submit": STATUS_SUBMIT_TO_SHIP, "pay": STATUS_TO_PAY, "receive": STATUS_TO_RECEIVE}
 
 
 def _fail(message: str, code: int = 1) -> typer.Exit:
@@ -248,7 +249,7 @@ def _fmt_date(ts: int) -> str:
 
 def _order_table(orders: list[Order]) -> Table:
     table = Table(title="Ship-for-me parcels", show_lines=True)
-    for col in ("Order no.", "Id", "Warehouse", "Carrier / tracking", "Created", "Declared items", "Total"):
+    for col in ("Order no.", "Id", "Warehouse", "Status", "Carrier / tracking", "Created", "Declared items", "Total"):
         table.add_column(col, justify="right" if col == "Total" else "left")
     for o in orders:
         items = "\n".join(
@@ -260,6 +261,7 @@ def _order_table(orders: list[Order]) -> Table:
             o.order_number,
             o.id,
             o.warehouse_name,
+            o.status,
             f"{o.carrier}\n{o.tracking_no}",
             _fmt_date(o.created),
             items,
@@ -270,7 +272,7 @@ def _order_table(orders: list[Order]) -> Table:
 
 @app.command("orders")
 def orders_cmd(
-    status: Annotated[str, typer.Option(help="submit | pay | receive")] = "submit",
+    status: Annotated[str, typer.Option(help="submit | pay | receive | all (last 3 months)")] = "submit",
     undeclared: Annotated[bool, typer.Option("--undeclared", help="Only parcels with no items declared.")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Raw JSON output.")] = False,
 ) -> None:
@@ -571,6 +573,157 @@ def ship_cmd(
                 f"${cents_to_dollars(bill.total_fee)} to pay"
             )
     console.print("Pay at https://ezbuy.sg → My Orders → Ship for Me → To Pay")
+
+
+# ------------------------------------------------------- add new parcels
+
+
+@app.command("couriers")
+def couriers_cmd(
+    warehouse: Annotated[str, typer.Option("--warehouse", "-w", help="guangzhou | usa")] = "guangzhou",
+) -> None:
+    """List the couriers (and add-on services) a warehouse accepts."""
+    with _client() as client:
+        wh = client.find_warehouse(warehouse)
+        info = client.warehouse_info(wh.id)
+    table = Table(title=f"Couriers — {wh.name} warehouse")
+    for col in ("Id", "Name", "Use as --courier"):
+        table.add_column(col)
+    for c in info.couriers:
+        table.add_row(c.id, c.name, ", ".join(c.aliases))
+    console.print(table)
+    for svc in info.services:
+        console.print(f"[dim]add-on: {svc.get('name')} (${svc.get('fee')}/parcel) — use --photo[/]")
+
+
+@dataclass
+class _NewRow:
+    tracking: str
+    category: str
+    qty: int
+    price: str
+    name: str = ""
+    courier: str = ""
+    warehouse: str = "guangzhou"
+    remark: str = ""
+    photo: bool = False
+
+
+def _new_rows_from_file(path: Path) -> list[_NewRow]:
+    text = path.read_text(encoding="utf-8-sig")
+    records = json.loads(text) if path.suffix.lower() == ".json" else list(csv.DictReader(text.splitlines()))
+    if isinstance(records, dict):
+        records = records.get("items", [])
+    rows = []
+    for n, r in enumerate(records, 1):
+        r = {str(k).strip().lower(): ("" if v is None else str(v).strip()) for k, v in r.items()}
+        try:
+            rows.append(_NewRow(
+                tracking=r["tracking"], category=r["category"], qty=int(r.get("qty") or 1), price=r["price"],
+                name=r.get("name", ""), courier=r.get("courier", ""), warehouse=r.get("warehouse") or "guangzhou",
+                remark=r.get("remark", ""), photo=r.get("photo", "").lower() in ("1", "y", "yes", "true"),
+            ))
+        except (KeyError, ValueError) as exc:
+            raise ValueError(f"{path}: row {n}: need tracking, category, qty, price ({exc})") from exc
+    return rows
+
+
+def _submit_new(rows: list[_NewRow], yes: bool, dry_run: bool) -> None:
+    with _client() as client:
+        infos: dict[str, Any] = {}
+        parcels: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            wh = client.find_warehouse(row.warehouse)
+            if not wh.supports_add:
+                raise _fail(f"{wh.name} warehouse doesn't accept new parcels right now")
+            info = infos.get(wh.id) or infos.setdefault(wh.id, client.warehouse_info(wh.id))
+            p = parcels.get(row.tracking)
+            if p is None:
+                courier = client.resolve_courier(info.couriers, row.courier or None, row.tracking)
+                services = [s for s in info.services if s.get("addedServiceType") == "AddedServiceTypePhoto"] if row.photo else []
+                p = parcels[row.tracking] = {"wh": wh, "courier": courier, "items": [], "remark": row.remark, "services": services}
+            p["items"].append(DeclaredItem(
+                category=client.find_category(row.category, info.categories),
+                qty=row.qty, unit_value=dollars_to_cents(row.price), product_name=row.name,
+            ))
+
+        table = Table(title="New parcels to register")
+        for col in ("Tracking", "Courier", "Warehouse", "Category", "Name", "Qty", "Unit $", "Extras"):
+            table.add_column(col, justify="right" if col in ("Qty", "Unit $") else "left")
+        warned = False
+        for tracking, p in parcels.items():
+            for n, item in enumerate(p["items"]):
+                unit = f"${cents_to_dollars(item.unit_value)}"
+                if item.below_minimum:
+                    warned = True
+                    unit = f"[yellow]{unit} < min ${cents_to_dollars(item.category.declared_min)}[/]"
+                extras = ", ".join(filter(None, ["photo +$1" if p["services"] else "", p["remark"] and f"remark: {p['remark']}"]))
+                first = n == 0
+                table.add_row(tracking if first else "", p["courier"].label if first else "", p["wh"].name if first else "",
+                              item.category.name, item.product_name, str(item.qty), unit, extras if first else "")
+        console.print(table)
+        if warned:
+            err.print("[yellow]warning:[/] some unit values are below the category minimum.")
+        if dry_run:
+            console.print("[dim]dry run — nothing submitted[/]")
+            return
+        if not yes and not typer.confirm(f"Register {len(parcels)} parcel(s) with ezbuy?"):
+            raise typer.Exit(1)
+        failed = 0
+        for tracking, p in parcels.items():
+            try:
+                msg = client.submit_new_order(p["wh"], p["courier"], tracking, p["items"], remark=p["remark"], services=p["services"])
+                console.print(f"[green]✓[/] {tracking}: {msg}")
+            except EzbuyError as exc:
+                failed += 1
+                err.print(f"[red]✗[/] {tracking}: {exc.message}")
+        if failed:
+            raise typer.Exit(1)
+    console.print("Track them with `ezbuy orders --status all`.")
+
+
+@app.command("add")
+def add_cmd(
+    tracking: Annotated[str, typer.Argument(help="The seller's courier tracking number.")],
+    item: Annotated[list[str], typer.Option("--item", "-i", help="CATEGORY:QTY:PRICE[:NAME] (S$ per unit). Repeatable.")],
+    courier: Annotated[
+        str | None, typer.Option("--courier", "-c", help="sf, yto, zto, sto, jt, yunda, ems, jd, … (guessed from SF/YT/JT/JD prefixes).")
+    ] = None,
+    warehouse: Annotated[str, typer.Option("--warehouse", "-w", help="guangzhou | usa")] = "guangzhou",
+    remark: Annotated[str, typer.Option("--remark", help="Note for the warehouse.")] = "",
+    photo: Annotated[bool, typer.Option("--photo", help="Photo-taking add-on (+$1 per parcel).")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+) -> None:
+    """Register a new incoming parcel (tracking number + items) with an ezbuy warehouse."""
+    try:
+        rows = [
+            _NewRow(tracking, *_parse_item_spec(spec), courier=courier or "", warehouse=warehouse, remark=remark, photo=photo)
+            for spec in item
+        ]
+    except ValueError as exc:
+        raise _fail(str(exc)) from exc
+    _submit_new(rows, yes, dry_run)
+
+
+@app.command("add-file")
+def add_file_cmd(
+    path: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="CSV or JSON file.")],
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+) -> None:
+    """Register many incoming parcels from a file.
+
+    CSV header: tracking,courier,category,qty,price,name,remark,warehouse,photo
+    (courier/name/remark/warehouse/photo optional). Rows sharing a tracking number form one parcel.
+    """
+    try:
+        rows = _new_rows_from_file(path)
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise _fail(str(exc)) from exc
+    if not rows:
+        raise _fail("no rows in file")
+    _submit_new(rows, yes, dry_run)
 
 
 def main() -> None:

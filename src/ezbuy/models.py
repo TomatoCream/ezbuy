@@ -234,3 +234,72 @@ class Bill:
     bill_id: str
     bill_type: str
     total_fee: int  # cents
+
+
+# ------------------------------------------------------- incoming parcels
+
+# ezbuy courier id → English aliases (names on the wire are Chinese)
+COURIER_ALIASES: dict[str, tuple[str, ...]] = {
+    "31": ("sf", "sf express", "shunfeng"),
+    "32": ("sto", "shentong"),
+    "33": ("yto", "yuantong"),
+    "34": ("zto", "zhongtong"),
+    "35": ("jt", "j&t", "jitu"),
+    "36": ("yunda", "yd"),
+    "38": ("ems", "china post", "youzheng"),
+    "44": ("deppon", "debang"),
+    "61": ("jd", "jd logistics", "jingdong"),
+    "63": ("wanxiang",),
+    "65": ("danniao",),
+    "39": ("other",),
+}
+
+# tracking-number prefix → alias (best effort; pure-digit numbers are ambiguous)
+_TRACKING_PREFIXES = (("SF", "sf"), ("YT", "yto"), ("JT", "jt"), ("JD", "jd"), ("DPK", "deppon"), ("DD", "danniao"))
+
+
+def guess_courier(tracking_no: str) -> str | None:
+    t = tracking_no.strip().upper()
+    for prefix, alias in _TRACKING_PREFIXES:
+        if t.startswith(prefix) and t[len(prefix):len(prefix) + 1].isdigit():
+            return alias
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class Warehouse:
+    id: str
+    name: str
+    supports_add: bool = True
+
+    @classmethod
+    def from_api(cls, raw: dict[str, Any]) -> Warehouse:
+        return cls(raw["id"], raw.get("name", ""), bool(raw.get("isSuportAddItem", True)))
+
+    def to_api(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "isSuportAddItem": self.supports_add}
+
+
+@dataclass(frozen=True, slots=True)
+class Courier:
+    id: str
+    name: str
+
+    @property
+    def aliases(self) -> tuple[str, ...]:
+        return COURIER_ALIASES.get(self.id, ())
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} ({self.aliases[0].upper()})" if self.aliases else self.name
+
+    @classmethod
+    def from_api(cls, raw: dict[str, Any]) -> Courier:
+        return cls(str(raw["id"]), raw.get("name", ""))
+
+
+@dataclass(slots=True)
+class WarehouseInfo:
+    couriers: list[Courier]
+    services: list[dict[str, Any]]  # e.g. AddedServiceTypePhoto, $1/parcel
+    categories: list[Category]

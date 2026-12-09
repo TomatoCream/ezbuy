@@ -34,8 +34,12 @@ from .models import (
     Category,
     DeclaredItem,
     DeliveryAddress,
+    Courier,
     Order,
     ShipmentQuote,
+    Warehouse,
+    WarehouseInfo,
+    guess_courier,
 )
 
 API_BASE = "https://sg-en-web-api.ezbuy.sg/api/"
@@ -48,6 +52,8 @@ USER_AGENT = (
 STATUS_TO_PAY = "OrderListStatusToPay"
 STATUS_SUBMIT_TO_SHIP = "OrderListStatusSubmitToShip"
 STATUS_TO_RECEIVE = "OrderListStatusToReceive"
+STATUS_ALL = "OrderListStatusAll"  # needs a dateGap
+DATE_GAP_3_MONTHS = "DateGapLatestThreeMonth"
 
 _LOGIN_MESSAGES = ("please login", "请先登录", "请登录", "not login")
 
@@ -87,6 +93,32 @@ def _failure(data: Any) -> str | None:
         if code is not None and code != "CodeOk":
             return str(result.get("message") or code)
     return None
+
+
+def flatten_categories(tree: list[dict[str, Any]]) -> list[Category]:
+    flat: list[Category] = []
+    for parent in tree:
+        subs = parent.get("subCategories") or []
+        if not subs:
+            flat.append(Category.from_api(parent))
+        flat.extend(Category.from_api(s, parent=parent.get("name", "")) for s in subs)
+    return flat
+
+
+def find_category(cats: list[Category], query: str) -> Category:
+    q = query.strip().casefold()
+    for test in (
+        lambda c: c.id == query.strip(),
+        lambda c: c.name.casefold() == q,
+        lambda c: q in c.name.casefold(),
+    ):
+        hits = [c for c in cats if test(c)]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            names = ", ".join(f"{c.name} [{c.id}]" for c in hits[:8])
+            raise LookupError(f"category {query!r} is ambiguous: {names}")
+    raise LookupError(f"no category matching {query!r}")
 
 
 class EzbuyClient:
@@ -170,14 +202,17 @@ class EzbuyClient:
         data = self.call("ezShipOrder.OrderExpress/GetOrderListCount")
         return {k: int(v) for k, v in data.items() if k.endswith("Count")}
 
-    def orders(self, status: str = STATUS_SUBMIT_TO_SHIP, *, page_size: int = 20) -> list[Order]:
+    def orders(
+        self, status: str = STATUS_SUBMIT_TO_SHIP, *, page_size: int = 20, date_gap: str | None = None
+    ) -> list[Order]:
         """All parcels in ``status`` (default: waiting to be submitted to ship)."""
         found: list[Order] = []
         offset = 0
         while True:
             data = self.call(
                 "ezShipOrder.OrderExpress/GetOrderListByStatus",
-                {"orderStatus": status, "offset": offset, "limit": page_size},
+                {"orderStatus": status, "offset": offset, "limit": page_size}
+                | ({"dateGap": date_gap or DATE_GAP_3_MONTHS} if status == STATUS_ALL or date_gap else {}),
             )
             batch = [Order.from_api(o) for g in data.get("orderGroups") or [] for o in g.get("orders") or []]
             found.extend(batch)
@@ -206,31 +241,12 @@ class EzbuyClient:
         """Flattened list of declarable (leaf) categories."""
         if self._categories is None or refresh:
             data = self.call("ezShipOrder.OrderPublic/GetDeclaredCategories")
-            flat: list[Category] = []
-            for parent in data.get("categories") or []:
-                subs = parent.get("subCategories") or []
-                if not subs:
-                    flat.append(Category.from_api(parent))
-                flat.extend(Category.from_api(s, parent=parent.get("name", "")) for s in subs)
-            self._categories = flat
+            self._categories = flatten_categories(data.get("categories") or [])
         return self._categories
 
-    def find_category(self, query: str) -> Category:
+    def find_category(self, query: str, categories: list[Category] | None = None) -> Category:
         """Resolve a category by id, exact name, or unique name substring (case-insensitive)."""
-        cats = self.categories()
-        q = query.strip().casefold()
-        for test in (
-            lambda c: c.id == query.strip(),
-            lambda c: c.name.casefold() == q,
-            lambda c: q in c.name.casefold(),
-        ):
-            hits = [c for c in cats if test(c)]
-            if len(hits) == 1:
-                return hits[0]
-            if len(hits) > 1:
-                names = ", ".join(f"{c.name} [{c.id}]" for c in hits[:8])
-                raise LookupError(f"category {query!r} is ambiguous: {names}")
-        raise LookupError(f"no category matching {query!r}")
+        return find_category(categories if categories is not None else self.categories(), query)
 
     def declare(self, order_id: str, items: Iterable[DeclaredItem]) -> None:
         """Replace the declared items of one parcel."""
@@ -401,3 +417,76 @@ class EzbuyClient:
             bill_type=data.get("billType", ""),
             total_fee=int(data.get("totalFee") or 0),
         )
+
+    # -- new incoming parcels ("Submit new order") ---------------------------
+
+    def warehouses(self) -> list[Warehouse]:
+        data = self.call("ezShipOrder.OrderExpress/GetWarehouseList")
+        return [Warehouse.from_api(w) for w in data.get("warehouses") or []]
+
+    def find_warehouse(self, query: str = "guangzhou") -> Warehouse:
+        q = query.strip().casefold()
+        q = {"gz": "guangzhou", "cn": "guangzhou", "china": "guangzhou", "us": "usa"}.get(q, q)
+        whs = self.warehouses()
+        hits = [w for w in whs if q in (w.id.casefold(), w.name.casefold())] or [
+            w for w in whs if q in w.name.casefold() or q in w.id.casefold()
+        ]
+        if len(hits) != 1:
+            raise LookupError(f"warehouse {query!r}: choose one of {', '.join(w.name for w in whs)}")
+        return hits[0]
+
+    def warehouse_info(self, warehouse_id: str) -> WarehouseInfo:
+        """Couriers, add-on services and categories accepted by a warehouse."""
+        data = self.call("ezShipOrder.OrderExpress/GetWarehouseExtraInfo", {"warehouseId": warehouse_id})
+        return WarehouseInfo(
+            couriers=[Courier.from_api(c) for c in data.get("companys") or []],
+            services=list(data.get("addedServices") or []),
+            categories=flatten_categories(data.get("categorys") or []),
+        )
+
+    def submit_new_order(
+        self,
+        warehouse: Warehouse,
+        courier: Courier,
+        tracking_no: str,
+        items: Iterable[DeclaredItem],
+        *,
+        remark: str = "",
+        services: Iterable[dict[str, Any]] = (),
+    ) -> str:
+        """Register a parcel the seller is sending to an ezbuy warehouse.
+
+        ezbuy rejects a tracking number that was already submitted.
+        """
+        items = list(items)
+        if not tracking_no.strip():
+            raise ValueError("tracking number is required")
+        if not items:
+            raise ValueError("at least one item is required")
+        body = {
+            "order": {
+                "warehouse": warehouse.to_api(),
+                "carrierCompany": {"id": courier.id, "name": courier.name, "trackingNo": tracking_no.strip()},
+                "addedServices": list(services),
+                "items": [i.to_api() for i in items],
+                "remark": remark,
+            }
+        }
+        data = self.call("ezShipOrder.OrderPublic/SubmitNewOrder", body)
+        return str(data.get("msg") or "Order submitted")
+
+    def resolve_courier(self, couriers: list[Courier], query: str | None, tracking_no: str) -> Courier:
+        """Pick a courier by id / alias / name, or guess it from the tracking number."""
+        if not query:
+            guess = guess_courier(tracking_no)
+            if guess is None:
+                raise LookupError(f"can't tell the courier from {tracking_no!r}; pass --courier (see `ezbuy couriers`)")
+            query = guess
+        q = query.strip().casefold()
+        for c in couriers:
+            if q == c.id or q in c.aliases or q == c.name.casefold():
+                return c
+        hits = [c for c in couriers if q in c.name.casefold() or any(q in a for a in c.aliases)]
+        if len(hits) == 1:
+            return hits[0]
+        raise LookupError(f"courier {query!r} not recognised; see `ezbuy couriers`")

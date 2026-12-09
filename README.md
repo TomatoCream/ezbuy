@@ -65,6 +65,16 @@ SG11700000000002,soft toys,3,6.50,teddy bear
 - A preview table is shown and confirmation asked unless `-y`. Unit prices below
   the category minimum are flagged.
 
+### Register incoming parcels
+
+```bash
+ezbuy couriers
+ezbuy add SF1234567890123 -i "photo album:1:3.00" --dry-run
+ezbuy add-file incoming.csv   # tracking,courier,category,qty,price,name,remark,photo
+```
+
+See `README.org` for the full guide.
+
 ### Submit to ship
 
 ```bash
@@ -108,6 +118,8 @@ cookies set by `nadesico.Customer/Login`. Money is integer cents as strings.
 | declare | `ezShipOrder.OrderPublic/SubmitForUpdateDeclaredInfo` | `{"items":[{"id":<orderId>,"items":[{productName,qty,category{…},declaredValue}]}]}` |
 | addresses | `mirror.MyOrder/UserGetRecentDeliveryAddresses` | `{"weight":<kg>,"stationWeight":<kg>,"originCode":"SG",…}` |
 | quote | `ezShipOrder.OrderExpress/ReckonFee` | `{"items":[{orderId,itemInfos:[{itemID,qty,declaredValue}]}],"checkoutInfo":{deliveryInfo,shippingMethods,elementInfo},"isSaveDeclared":false}` |
+| warehouses | `ezShipOrder.OrderExpress/GetWarehouseList` / `GetWarehouseExtraInfo` | `{}` / `{"warehouseId":…}` → couriers (`companys`), add-ons, categories |
+| register parcel | `ezShipOrder.OrderPublic/SubmitNewOrder` | `{"order":{warehouse,carrierCompany{id,name,trackingNo},addedServices,items,remark}}` |
 | submit | `ezShipOrder.OrderPublic/SubmitShipmentOrders` | `{"orderIds":[…],"checkoutInfo":{…}}` → `billId`, `totalFee` (cents) |
 
 Weight sent to the address lookup is the sum of `weightInfo.chargeWeight` (g) from
